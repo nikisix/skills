@@ -36,6 +36,7 @@ from config import TIMEZONE, Paths, add_org_dir_arg, parse_args_or_none, paths_f
 from state import State
 
 M365_BIN = "m365"
+M365_TIMEOUT = 180  # seconds per CLI call; the chat listing pages through ~100 chats in well under a minute
 FIRST_RUN_DAYS = 14
 OVERLAP_DAYS = 2  # a meeting still running at the last poll had no transcript yet; fetched keys dedup
 EXIT_NOTHING = 2
@@ -44,9 +45,17 @@ SCOPE_HINT = ("listing meeting chats needs the delegated Chat.ReadBasic scope on
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
+def _run(cmd: list[str]) -> subprocess.CompletedProcess:
+    """m365 has no network timeout of its own: a call that hangs would hold the daily lock forever."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=M365_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"{' '.join(cmd[:5])} timed out after {M365_TIMEOUT}s") from exc
+
+
 def m365(args: list[str]) -> Any:
     """Run `m365 <args> -o json` and parse the output. Raises RuntimeError with stderr on failure."""
-    proc = subprocess.run([M365_BIN, *args, "-o", "json"], capture_output=True, text=True)
+    proc = _run([M365_BIN, *args, "-o", "json"])
     if proc.returncode != 0:
         raise RuntimeError(f"m365 {' '.join(args)} failed: {proc.stderr.strip()[:500]}")
     return json.loads(proc.stdout or "null")
@@ -92,10 +101,7 @@ def list_transcripts(meeting_id: str) -> list[dict]:
 
 def download(meeting_id: str, transcript_id: str, out: Path) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        [M365_BIN, "teams", "meeting", "transcript", "get", "-m", meeting_id, "-i", transcript_id, "-f", str(out)],
-        capture_output=True, text=True,
-    )
+    proc = _run([M365_BIN, "teams", "meeting", "transcript", "get", "-m", meeting_id, "-i", transcript_id, "-f", str(out)])
     if proc.returncode != 0 or not out.exists():
         raise RuntimeError(f"m365 transcript get {transcript_id} failed: {proc.stderr.strip()[:500]}")
 

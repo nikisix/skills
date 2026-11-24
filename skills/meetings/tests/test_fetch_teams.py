@@ -191,3 +191,20 @@ def test_chats_without_join_urls_are_reported_not_silently_skipped(org_dir, fake
     assert fetch_teams.fetch(paths, State.load(paths.state_file), NOW) == []
     err = capsys.readouterr().err
     assert "onlineMeetingInfo.joinWebUrl" in err and str(len(bare)) in err
+
+
+def test_a_hung_m365_call_times_out_as_an_ordinary_failure(monkeypatch, tmp_path):
+    import subprocess
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw)
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    monkeypatch.setattr(fetch_teams.subprocess, "run", run)
+    # a run that hung here on 2026-11-19 held the daily lock for four days
+    with pytest.raises(RuntimeError, match="timed out"):
+        fetch_teams.m365(["teams", "meeting", "list"])
+    assert seen["timeout"] == fetch_teams.M365_TIMEOUT
+    with pytest.raises(RuntimeError, match="timed out"):
+        fetch_teams.download("m", "t", tmp_path / "x.vtt")
