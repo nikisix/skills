@@ -1,7 +1,13 @@
 {
   "target_branch": "branch/dev",
   "description_file": "create-mr--description.md",
-  "reviewers": ["agurudwar", "jsakaya", "dreeder"],
+  "reviewers": ["Abhi_Gurudwar", "jsakaya", "David_Reeder"],
+  "compiled_paths": ["generated/*"],
+  "release": {
+    "label": "release/{release}",
+    "listing_command": "python -m scripts.release.list_scope --to uat --release {release}",
+    "listing_file": "docs/releases/{release}.md"
+  },
   "suites": {
     "unit": "make test",
     "golden": "make golden-replay GOLDEN_SET=data/golden/2026-11-11-ab09278",

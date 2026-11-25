@@ -9,20 +9,31 @@ Subcommands (run from inside the target repo):
   create_mr.py describe --summary FILE --review FILE --decisions FILE [--tests FILE]
       Assemble the MR description from the pieces the calling session produced and
       write it to the configured description file. Does not touch the remote.
-  create_mr.py open [--title TITLE] [--draft] [--dry-run]
+  create_mr.py open [--title TITLE] [--draft] [--release X.Y.Z] [--dry-run]
       Push nothing and open the MR/PR for the current branch against the target branch,
       using the description file. Refuses unless the working tree is clean, the last test
       run was on HEAD, and (for diffs over 1000 lines) the description links to docs/diagrams/.
+      Files matching the config's `compiled_paths` globs do not count toward the 1000.
       The assignee is the signed-in user; `reviewers` from the config are always added.
       Uses glab for GitLab remotes and gh for GitHub remotes.
+      With --release X.Y.Z, also adds the release label (config `release.label`).
+  create_mr.py label --mr IID --release X.Y.Z [--dry-run]
+      Add the release label to an MR/PR that is already open (glab mr update / gh pr edit).
+  create_mr.py release-listing --release X.Y.Z [--force] [--dry-run]
+      Run the config's `release.listing_command` from the repo root and write its stdout to
+      `release.listing_file`. Refuses to overwrite an existing file without --force, and writes
+      nothing when the command fails.
 
 Files live in create-mr/ at the repo root, which ignores itself. Config is
 create-mr/create-mr-config.json (see examples/tron.create-mr.json). Keys: `target_branch`,
-`description_file`, `suites`, and `reviewers`. Commands in `suites` may contain {label}; the
-label is required when a suite uses it.
+`description_file`, `suites`, `reviewers` and the optional `compiled_paths` (globs of
+generated files left out of the diagram line count, e.g. "generated/*"). Commands in `suites` may contain {label}; the
+label is required when a suite uses it. The optional `release` block (`label`, `listing_command`,
+`listing_file`, each containing {release}) is required only when --release is given.
 """
 
 import argparse
+import fnmatch
 import json
 import re
 import subprocess
@@ -39,6 +50,8 @@ SUITE_ORDER = ["unit", "golden", "accuracy"]
 OUTPUT_TAIL_LINES = 50
 DIAGRAM_LINE_LIMIT = 1000
 DIAGRAM_LINK = "docs/diagrams/"
+RELEASE_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
+RELEASE_KEYS = ("label", "listing_command", "listing_file")
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -68,6 +81,23 @@ def load_config(root: Path) -> dict:
     if not path.exists():
         sys.exit(f"Error: {path} not found. Copy examples/tron.create-mr.json there and edit it for this repo.")
     return json.loads(path.read_text())
+
+
+def release_version(value: str) -> str:
+    """argparse type: a release string such as 26.11.2."""
+    if not RELEASE_PATTERN.match(value):
+        raise argparse.ArgumentTypeError(f"invalid release {value!r}: expected MAJOR.MINOR.PATCH digits, e.g. 26.11.2")
+    return value
+
+
+def release_settings(config: dict, release: str) -> dict:
+    """Return the config's release block with {release} filled in; exit if keys are missing."""
+    block = config.get("release") or {}
+    missing = [key for key in RELEASE_KEYS if not block.get(key)]
+    if missing:
+        sys.exit(f"Error: --release needs a `release` block in {OUTPUT_DIR}/{CONFIG_NAME} with the key(s): "
+                 f"{', '.join(missing)}. See examples/tron.create-mr.json.")
+    return {key: block[key].replace("{release}", release) for key in RELEASE_KEYS}
 
 
 def run_suite(name: str, command: str, cwd: Path, dry_run: bool) -> dict:
@@ -101,21 +131,28 @@ def recorded_head(root: Path) -> str | None:
     return match.group(1) if match else None
 
 
-def changed_lines(root: Path, target: str) -> int:
+def changed_lines(root: Path, target: str, compiled: list[str] = ()) -> tuple[int, int]:
     """Count inserted plus deleted lines from the target branch to HEAD.
 
+    Returns (counted, compiled): lines in files matching a `compiled` glob are left out of the
+    first count and reported in the second, since a recompile is not code a reviewer reads.
     Compares against origin/<target> when that ref exists, since the MR does.
     """
     try:
         base = git("rev-parse", "--verify", f"origin/{target}", cwd=root)
     except subprocess.CalledProcessError:
         base = target
-    total = 0
+    counted = skipped = 0
     for line in git("diff", "--numstat", f"{base}...HEAD", cwd=root).splitlines():
-        added, deleted, _ = line.split("\t", 2)
-        if added != "-":  # binary files report "-"
-            total += int(added) + int(deleted)
-    return total
+        added, deleted, path = line.split("\t", 2)
+        if added == "-":  # binary files report "-"
+            continue
+        n = int(added) + int(deleted)
+        if any(fnmatch.fnmatch(path, glob) for glob in compiled):
+            skipped += n
+        else:
+            counted += n
+    return counted, skipped
 
 
 def signed_in_gitlab_user(root: Path) -> str:
@@ -251,10 +288,13 @@ def cmd_open(args: argparse.Namespace) -> int:
     if tested != head:
         sys.exit(f"Error: the last test run was on {tested}, but HEAD is {head}. Run `create_mr.py test` again.")
 
-    lines = changed_lines(root, target)
+    lines, compiled = changed_lines(root, target, config.get("compiled_paths", []))
     if lines > DIAGRAM_LINE_LIMIT and DIAGRAM_LINK not in description.read_text():
-        sys.exit(f"Error: this change is {lines} lines (over {DIAGRAM_LINE_LIMIT}). Add an explainer diagram in "
+        excluded = f", not counting {compiled} in compiled_paths" if compiled else ""
+        sys.exit(f"Error: this change is {lines} lines (over {DIAGRAM_LINE_LIMIT}{excluded}). Add an explainer diagram in "
                  f"{DIAGRAM_LINK} and link it in the description, then run `create_mr.py describe` again.")
+
+    release_label = release_settings(config, args.release)["label"] if args.release else None
 
     reviewers = config.get("reviewers", [])
     if remote_host(root) == "github":
@@ -272,6 +312,8 @@ def cmd_open(args: argparse.Namespace) -> int:
             command += ["--reviewer", ",".join(reviewers)]
         if args.draft:
             command.append("--draft")
+    if release_label:
+        command += ["--label", release_label]
 
     if args.dry_run:
         printable = [c if len(c) < 120 else f"<{len(c)} chars from {description.name}>" for c in command]
@@ -279,6 +321,44 @@ def cmd_open(args: argparse.Namespace) -> int:
         return 0
     proc = subprocess.run(command, cwd=root)
     return proc.returncode
+
+
+def cmd_label(args: argparse.Namespace) -> int:
+    root = repo_root()
+    label = release_settings(load_config(root), args.release)["label"]
+    if remote_host(root) == "github":
+        command = ["gh", "pr", "edit", args.mr, "--add-label", label]
+    else:
+        command = ["glab", "mr", "update", args.mr, "--label", label]
+    if args.dry_run:
+        print("[dry-run]", " ".join(command))
+        return 0
+    return subprocess.run(command, cwd=root).returncode
+
+
+def cmd_release_listing(args: argparse.Namespace) -> int:
+    root = repo_root()
+    settings = release_settings(load_config(root), args.release)
+    path = root / settings["listing_file"]
+    if path.exists() and not args.force:
+        sys.exit(f"Error: {path} already exists. Pass --force to overwrite it.")
+    command = settings["listing_command"]
+    if args.dry_run:
+        print(f"[dry-run] {command} > {path}")
+        return 0
+    print(f"[create-mr] running: {command}", file=sys.stderr)
+    # Shell, like the suites: the command is repo config. stderr passes through to the terminal.
+    proc = subprocess.run(command, shell=True, cwd=root, stdout=subprocess.PIPE, text=True)
+    if proc.returncode != 0:
+        print(f"[create-mr] listing command failed (exit {proc.returncode}); nothing written.", file=sys.stderr)
+        return proc.returncode
+    if not proc.stdout.strip():
+        print("[create-mr] listing command printed nothing; nothing written.", file=sys.stderr)
+        return 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(proc.stdout)
+    print(f"[create-mr] release listing written: {path}")
+    return 0
 
 
 def main() -> int:
@@ -300,9 +380,21 @@ def main() -> int:
     p_open.add_argument("--title")
     p_open.add_argument("--draft", action="store_true")
     p_open.add_argument("--dry-run", action="store_true")
+    p_open.add_argument("--release", type=release_version, help="release version (e.g. 26.11.2); adds the release label")
+
+    p_label = sub.add_parser("label")
+    p_label.add_argument("--mr", required=True, help="IID (GitLab) or number (GitHub) of the open MR/PR")
+    p_label.add_argument("--release", type=release_version, required=True, help="release version, e.g. 26.11.2")
+    p_label.add_argument("--dry-run", action="store_true")
+
+    p_list = sub.add_parser("release-listing")
+    p_list.add_argument("--release", type=release_version, required=True, help="release version, e.g. 26.11.2")
+    p_list.add_argument("--force", action="store_true", help="overwrite an existing listing file")
+    p_list.add_argument("--dry-run", action="store_true")
 
     args = parser.parse_args()
-    return {"test": cmd_test, "describe": cmd_describe, "open": cmd_open}[args.cmd](args)
+    return {"test": cmd_test, "describe": cmd_describe, "open": cmd_open, "label": cmd_label,
+            "release-listing": cmd_release_listing}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,12 @@ the target branch, the description file, the suites, and `reviewers` (added to e
 the sessions skill installed at `~/.claude/skills/sessions`, and the feature's session must be the current
 session.
 
+**Optional release version:** pass one with the command, as `/create-mr 26.11.2` or `/create-mr --release 26.11.2`
+(`MAJOR.MINOR.PATCH`, digits only). The MR gets the release label and the skill produces that release's
+listing file. Without it the skill behaves as before. A release needs a `release` block in the config with
+`label`, `listing_command`, and `listing_file` (each may use `{release}`); without the block, or with a
+malformed version, the helper stops with an error naming what is missing.
+
 Run the helper as `python3 <skill-dir>/scripts/create_mr.py`. Run every step from inside the repo.
 
 ## Steps
@@ -74,6 +80,7 @@ This writes the MR description to the file named by `description_file` in `creat
 body as Summary, Decisions, Code review, and Test results. Show the user the description and the proposed title.
 
 If the change is over 1000 changed lines, the description must link an explainer diagram in `docs/diagrams/`
+(lines in files matching the config's `compiled_paths` globs, such as `generated/*`, are not counted)
 (REVIEW.md requirement). Create the diagram and link it here before showing the description. `open` checks for
 the link and refuses without it.
 
@@ -96,10 +103,36 @@ has uncommitted changes, when the last test run was not on HEAD, or when the cha
 description has no `docs/diagrams/` link. Fix the cause, then re-run from step 1 (or step 4 for description
 changes).
 
+### 6. Release label and listing (only when a release version was given)
+
+With a release version, `open` in step 5 is run with `--release <version>`, which adds the label (for example
+`release/26.11.2`) when it creates the MR. If the MR is already open, label it instead:
+
+```bash
+python3 <skill-dir>/scripts/create_mr.py label --mr <iid> --release <version>
+```
+
+Then generate the listing:
+
+```bash
+python3 <skill-dir>/scripts/create_mr.py release-listing --release <version> [--force]
+```
+
+This runs the config's `listing_command` from the repo root (for tron, `python -m scripts.release.list_scope
+--to uat --release <version>`, which needs `glab` auth and network), writes its stdout to `listing_file`
+(`docs/releases/<version>.md`), passes the command's progress output through, and prints the path written. It
+refuses to overwrite an existing listing without `--force`, and writes nothing if the command fails.
+
+`list_scope` only lists MRs already merged into the source branch, and it classifies by the `release/<version>`
+label (an MR without it is reported as "NEEDS SCOPE"). So an MR that is still open does not appear in the
+listing yet: after it merges, re-run `release-listing --release <version> --force`. Tell the user this when
+the listing is generated before the merge. The listing file is a repo file, so commit it separately if it
+should land with the release.
+
 ## Decisions
 
 Record every question and choice made during this skill as a structured decision in the session turn log:
-the label choice, the code-review level, the title, and any draft choice. Set `answered_by` to `human` when the
+the label choice, the code-review level, the title, any draft choice, and (when a release was given) whether to overwrite an existing listing with `--force`. Set `answered_by` to `human` when the
 user answered, or `agent` when you chose.
 
 ## Files this skill writes
@@ -108,6 +141,9 @@ All are created in the `create-mr/` folder at the repo root and are not meant fo
 `.gitignore` inside that folder that ignores everything in it, so the folder never shows up in `git status`. The
 folder holds `create-mr--failed-tests.md` (on failure), `create-mr--test-results.md`, `create-mr--code-review.md`,
 `create-mr--summary.md`, `create-mr--decisions.md`, the description file, and the config file.
+
+The one exception is the release listing: `release-listing` writes the config's `listing_file` (for tron,
+`docs/releases/<version>.md`) into the repo itself, outside `create-mr/`, so it does show in `git status`.
 
 ## Common mistakes
 
