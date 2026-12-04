@@ -24,7 +24,8 @@ Usage:
   sessions.py capture-path <proj> <name>       — return target path without creating file
   sessions.py read-transcript [<session-id>]   — parse session JSONL into structured JSON
   sessions.py summarize [spec]     — emit turn data for Claude to synthesize as a git-commit summary
-                                     spec: none=overview, a-b=range, -n=last n, YYYY-MM-DD=since date
+                                     spec: none=overview, a-b=range, -n=last n, YYYY-MM-DD=since date,
+                                     groups=outline of H1 turn groups (title, summary, turn range)
   sessions.py set-sessions-dir <dir> — create project folder in sessions_root, set as active for this session
   sessions.py set-project <dir>    — alias for set-sessions-dir
 
@@ -275,6 +276,90 @@ def get_turn_count(session_path: Path) -> int:
     return len(re.findall(r"^## Turn \d+", content, re.MULTILINE))
 
 
+# --- Turn groups -----------------------------------------------------------------------------
+# A group is an H1 that summarizes the one or more `## Turn` blocks that follow it, up to the
+# next group. It always sits after a `---` divider (so merge/decisions regexes that stop at
+# `\n---` never swallow it) and carries its turn range, which is recomputed from the file:
+#
+#   ---
+#
+#   # <title> (Turns 3–6)
+#
+#   <one-line summary>
+#
+#   ## Turn 3 — 2026-12-04 00:48
+#
+# The session title is also an H1, but it never carries a `(Turn …)` suffix, so it never matches.
+GROUP_RE = re.compile(r"^# (?P<title>.+?) \(Turns? (?P<a>\d+)(?:[–-](?P<b>\d+))?\)[ \t]*$", re.MULTILINE)
+TURN_RE = re.compile(r"^## Turn (\d+) — (.+)$", re.MULTILINE)
+
+
+def _range_label(nums: list) -> str:
+    if not nums:
+        return ""
+    a, b = min(nums), max(nums)
+    return f"(Turn {a})" if a == b else f"(Turns {a}–{b})"
+
+
+def format_group_heading(title: str, summary: str, turn_num: int) -> str:
+    """Divider + H1 group heading + one-line summary, opening a group at turn_num."""
+    md = f"\n---\n\n# {title.strip()} {_range_label([turn_num])}\n\n"
+    if summary and summary.strip():
+        md += f"{summary.strip()}\n"
+    return md
+
+
+def normalize_group_ranges(content: str) -> str:
+    """Rewrite every group heading's `(Turns a–b)` from the turns that actually follow it."""
+    groups = list(GROUP_RE.finditer(content))
+    if not groups:
+        return content
+    out, pos = [], 0
+    for i, g in enumerate(groups):
+        end = groups[i + 1].start() if i + 1 < len(groups) else len(content)
+        nums = [int(m.group(1)) for m in TURN_RE.finditer(content, g.end(), end)]
+        label = _range_label(nums)
+        out.append(content[pos:g.start()])
+        out.append(f"# {g.group('title')} {label}" if label else g.group(0))
+        pos = g.end()
+    out.append(content[pos:])
+    return "".join(out)
+
+
+def parse_groups(content: str) -> list:
+    """Return groups in order: {title, summary, turns:[nums], range}. Turns before the first
+    group (legacy files, or a session that never opened one) are reported with title None."""
+    groups = list(GROUP_RE.finditer(content))
+    turns = [(int(m.group(1)), m.start()) for m in TURN_RE.finditer(content)]
+    result = []
+    first = groups[0].start() if groups else len(content)
+    pre = [n for n, s in turns if s < first]
+    if pre:
+        result.append({"title": None, "summary": "", "turns": pre, "range": _range_label(pre)})
+    for i, g in enumerate(groups):
+        end = groups[i + 1].start() if i + 1 < len(groups) else len(content)
+        inside = [(n, s) for n, s in turns if g.end() <= s < end]
+        nums = [n for n, _ in inside]
+        summary = content[g.end():inside[0][1] if inside else end].strip()
+        summary = re.sub(r"\n+---\s*$", "", summary).strip()
+        result.append({"title": g.group("title"), "summary": summary, "turns": nums, "range": _range_label(nums)})
+    return result
+
+
+_TRAILER_RE = re.compile(
+    r"(?:\n+---[ \t]*"                                     # a divider, optionally followed by
+    r"(?:\n+\*(?:Resumed|Ended|Started|Merged)[^\n]*\*)?"  #   a lifecycle footer, and/or
+    r"(?:\n+# [^\n]+\(Turns? [^\n]+\)[ \t]*"               #   a group heading
+    r"(?:\n+(?!## Turn )[^\n]+)*)?"                        #   with its summary paragraph
+    r"[ \t]*)+\s*\Z"
+)
+
+
+def _trim_turn_block(block: str) -> str:
+    """Drop dividers, lifecycle footers and the next group's heading from the end of a turn block."""
+    return _TRAILER_RE.sub("", block).strip()
+
+
 def scan_overviews(sessions_dir: Path) -> list:
     files = sorted(
         sessions_dir.glob("[0-9]*.md"),
@@ -319,12 +404,23 @@ def format_decision_markdown(decision) -> str:
     return md
 
 
+def format_prompt(prompt: str) -> str:
+    """Keep the prompt verbatim, but fence it when it contains lines that would read as session
+    structure (an H1/H2 heading or a `---` divider). The fence is one backtick longer than any
+    backtick run inside the prompt, so prompts that contain code fences survive intact."""
+    if not re.search(r"^(#{1,2} |---\s*$)", prompt, re.MULTILINE):
+        return prompt
+    longest = max((len(m) for m in re.findall(r"`+", prompt)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}markdown\n{prompt.rstrip()}\n{fence}"
+
+
 def format_turn_markdown(turn_data: dict, turn_num: int) -> str:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M")
     md = f"\n## Turn {turn_num} — {ts}\n\n"
 
     if turn_data.get("prompt"):
-        md += f"### Prompt\n\n{turn_data['prompt']}\n\n"
+        md += f"### Prompt\n\n{format_prompt(turn_data['prompt'])}\n\n"
 
     if turn_data.get("summary"):
         md += f"### Summary\n\n{turn_data['summary']}\n\n"
@@ -371,7 +467,11 @@ def append_turn(session_path: Path, turn_data: dict):
         )
 
     turn_md = format_turn_markdown(turn_data, turn_num)
-    session_path.write_text(content.rstrip() + "\n" + turn_md)
+    group = turn_data.get("group")
+    if isinstance(group, dict) and group.get("title"):
+        turn_md = format_group_heading(group["title"], group.get("summary", ""), turn_num) + turn_md
+    # No `group` field: the turn joins the current group (if any); its range is widened below.
+    session_path.write_text(normalize_group_ranges(content.rstrip() + "\n" + turn_md))
 
 
 def flush_pending(sessions_dir: Path):
@@ -556,12 +656,10 @@ def merge_sessions(
 
     source_content = source_path.read_text()
 
-    # Extract each turn block — runs from "## Turn N —" until the next turn, divider, or EOF
-    turn_blocks = re.findall(
-        r'(## Turn \d+ — .*?)(?=\n## Turn |\n---|\Z)',
-        source_content,
-        re.DOTALL,
-    )
+    # Turn blocks are trimmed of trailing dividers/footers/next-group headings by parse_turns;
+    # groups carry over with their headings and are renumbered with the turns they hold.
+    source_turns = {t["num"]: t for t in parse_turns(source_content)}
+    source_groups = parse_groups(source_content)
 
     target_content = target_path.read_text()
 
@@ -570,13 +668,22 @@ def merge_sessions(
 
     existing_count = len(re.findall(r'^## Turn \d+', target_content, re.MULTILINE))
 
+    target_has_groups = bool(GROUP_RE.search(target_content))
     new_content = target_content.rstrip()
-    for i, block in enumerate(turn_blocks):
-        new_num = existing_count + i + 1
-        renumbered = re.sub(r'^## Turn \d+', f'## Turn {new_num}', block.strip(), count=1)
-        new_content += '\n\n' + renumbered
+    new_num = existing_count
+    for group in source_groups:
+        title, summary = group["title"], group["summary"]
+        if title is None and target_has_groups:
+            # Ungrouped source turns would otherwise silently widen the target's last group.
+            title, summary = f"Merged from {source_dir.name}/{source_path.stem}", ""
+        if title and group["turns"]:
+            new_content += "\n" + format_group_heading(title, summary, new_num + 1).rstrip()
+        for num in group["turns"]:
+            new_num += 1
+            t = source_turns[num]
+            new_content += f"\n\n## Turn {new_num} — {t['timestamp']}\n\n{t['block']}"
 
-    target_path.write_text(new_content.rstrip() + '\n')
+    target_path.write_text(normalize_group_ranges(new_content.rstrip() + "\n"))
     (target_dir / _current_session_filename()).write_text(str(target_path))
 
     if not keep_source:
@@ -601,14 +708,13 @@ def list_projects() -> list:
 def parse_turns(content: str) -> list:
     """Extract all turns from session markdown content as structured dicts."""
     turns = []
-    turn_pattern = re.compile(r"^## Turn (\d+) — (.+)$", re.MULTILINE)
-    matches = list(turn_pattern.finditer(content))
+    matches = list(TURN_RE.finditer(content))
     for i, match in enumerate(matches):
         num = int(match.group(1))
         timestamp = match.group(2).strip()
         start = match.end()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(content)
-        block = content[start:end].strip()
+        block = _trim_turn_block(content[start:end])
         turns.append({"num": num, "timestamp": timestamp, "block": block})
     return turns
 
@@ -621,6 +727,8 @@ def _parse_summarize_spec(spec: str | None) -> tuple:
     """
     if not spec:
         return ("overview", None)
+    if spec == "groups":
+        return ("groups", None)
     if re.match(r"^\d{4}-\d{2}-\d{2}$", spec):
         return ("date", spec)
     m = re.match(r"^(\d*)-(\d*)$", spec)
@@ -648,7 +756,13 @@ def summarize_session(sessions_dir: Path, spec: str | None) -> str:
         m = re.search(r"## Overview\n+(.*?)(?:\n---|\n## |\Z)", content, re.DOTALL)
         return m.group(1).strip() if m else "(no overview)"
 
+    if mode == "groups":
+        return json.dumps({"session": session_path.stem, "groups": parse_groups(content)}, indent=2)
+
     turns = parse_turns(content)
+    group_of = {n: g["title"] for g in parse_groups(content) for n in g["turns"]}
+    for t in turns:
+        t["group"] = group_of.get(t["num"])
 
     if mode == "range":
         a, b = value

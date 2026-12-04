@@ -166,6 +166,7 @@ active session, the script prints a clear error (switch/resume into one first).
 | `a-` | Emit turns a through the last turn |
 | `-n` | Emit the last n turns |
 | `YYYY-MM-DD` | Emit all turns since that date (inclusive) |
+| `groups` | Emit the H1 turn-group outline as JSON: `{"session", "groups": [{"title", "summary", "turns", "range"}]}`; print it as a nested outline |
 
 **No-arg:** the script prints the Overview text. Print it directly to the user.
 
@@ -232,6 +233,7 @@ Structure:
   "errors_blockers": [
     "Error: could not find file X — resolved by creating it"
   ],
+  "group": {"title": "<short H1 title for a new group of turns>", "summary": "<one line>"},
   "overview": "<updated one-paragraph summary of the entire session so far>"
 }
 ```
@@ -252,6 +254,13 @@ Structure:
 - The `overview` field replaces the `## Overview` section in the session file.
   Keep it to one paragraph; write it as if explaining the session to a future
   version of yourself who needs to decide whether this session is relevant.
+- **Turn groups (`group`, optional).** A group is an H1 heading that summarizes one or more
+  consecutive turns. Include `group` only on the turn that **starts a new topic** (the first
+  turn of a session, a new task, a clear change of subject); omit it and the turn joins the
+  current group. The script writes `---`, `# <title> (Turns a–b)` and the summary line before
+  the turn, and keeps every group's `(Turns a–b)` range correct on append and merge. Write the
+  title as an outcome ("Phase 6 built: broker, runner, monitor"), not an activity. Sessions
+  that never open a group stay flat, exactly as before.
 - The `summary` field is for this turn only; `overview` covers the whole
   session.
 - For `/session-end` turns, include `"session_end": true` at the top level.
