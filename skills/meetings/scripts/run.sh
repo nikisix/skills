@@ -5,7 +5,7 @@
 #   run.sh arxiv              weekly arXiv scan against open work items
 #   run.sh digest-one <file>  normalize -> digest -> write_org -> suggest -> archive, for one file
 #   run.sh done [--dry-run]   propagate checked DONE cells in action-items.org to worklog + tron-tasks
-#   run.sh ledger [--reformat]   action-items.org counts per category (open / done / untracked); --reformat re-wraps the tables
+#   run.sh ledger [--reformat|--tidy [--dry-run]]   action-items.org counts per category (open / done / untracked); --reformat re-wraps the tables; --tidy archives done rows, deletes stale open rows, sorts by WHEN
 #   run.sh ledger-backfill [--since D] [--dry-run]   one-time: classify digests on disk, row every landed item
 #   run.sh status             what is pending, last runs, ledger counts, tail of today's log
 #
@@ -89,6 +89,7 @@ cmd_daily() {
   # a landed row may carry a WHO wider than its table had room for; re-wrap so every line is back within the width
   if [ $landed -eq 1 ] && [ -f "$ORG_DIR/action-items.org" ]; then
     if py ledger.py --reformat >>"$LOG" 2>&1; then log "ledger: re-wrapped"; else log "ledger: reformat failed, continuing"; fi
+    if py ledger.py --tidy >>"$LOG" 2>&1; then log "ledger: tidied (see tidy: lines above)"; else log "ledger: tidy failed, continuing"; fi
   fi
   log "daily run end"
   [ $skipped -eq 1 ] && exit 3

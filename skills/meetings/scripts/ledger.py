@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import re
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 from config import JIRA_BROWSE, add_org_dir_arg, parse_args_or_none, paths_from_args
 from orgfile import OrgDoc
@@ -31,6 +32,9 @@ HEADER = "| DONE | WHEN | WHO | WHAT |"
 RULE = "|------+------+-----+------|"
 RETIRED_COLUMNS = {"EFFORT"}  # headers `reformat` still recognizes and drops
 MAX_WIDTH = 140
+STALE_DAYS = 14  # an open row whose WHEN is older than this is deleted by `tidy`
+ARCHIVE_NAME = "action-items-archive.org"
+WHEN_RE = re.compile(r"<(\d{4})-(\d{2})-(\d{2})")
 LOCATOR_MAX = 56  # link target length; `[[file:…][↗]]` adds 12, which must fit the WHAT column
 TOKEN_RE = re.compile(r"\[\[.*?\]\]|\S+")
 
@@ -110,7 +114,8 @@ def table_bounds(doc: OrgDoc, section_idx: int) -> tuple[int, int] | None:
 
 
 def _is_header(cells: list[str]) -> bool:
-    return bool(cells) and cells[0].upper() in (*COLUMNS, *RETIRED_COLUMNS)
+    # a DONE cell holding the word `done` must not read as the header: require the WHAT column name too
+    return bool(cells) and cells[0].upper() in (*COLUMNS, *RETIRED_COLUMNS) and "WHAT" in (c.upper() for c in cells)
 
 
 def _is_continuation(cells: list[str]) -> bool:
@@ -370,14 +375,80 @@ def reformat(doc: OrgDoc, state=None) -> int:
                 logical[-1]["WHAT"] = f"{logical[-1]['WHAT']} {by.get('WHAT', '')}".strip()
             else:
                 logical.append({n: by.get(n, "") for n in COLUMNS})
-        # one width for the whole table: the widest fixed cell of any row decides what WHAT gets
-        fixed = [max([len(n)] + [len(r[n]) for r in logical]) for n in COLUMNS if n != "WHAT"]
-        width = _what_width_for(fixed)
-        doc.lines[start:stop] = [HEADER, RULE] + [
-            line for r in logical for line in _lines_for(r["DONE"], r["WHEN"], r["WHO"], r["WHAT"], width)]
-        realign(doc, sec)
+        _write_table(doc, sec, start, stop, logical)
         total += len(logical)
     return total
+
+
+def _write_table(doc: OrgDoc, sec: int, start: int, stop: int, logical: list[dict[str, str]]) -> None:
+    """Replace the table lines [start, stop) with `logical` rows, wrapped and aligned."""
+    # one width for the whole table: the widest fixed cell of any row decides what WHAT gets
+    fixed = [max([len(n)] + [len(r[n]) for r in logical]) for n in COLUMNS if n != "WHAT"]
+    width = _what_width_for(fixed)
+    doc.lines[start:stop] = [HEADER, RULE] + [
+        line for r in logical for line in _lines_for(r["DONE"], r["WHEN"], r["WHO"], r["WHAT"], width)]
+    realign(doc, sec)
+
+
+def when_date(cell: str) -> date | None:
+    m = WHEN_RE.search(cell)
+    if not m:
+        return None
+    try:
+        return date(int(m[1]), int(m[2]), int(m[3]))
+    except ValueError:
+        return None
+
+
+def new_ledger_doc() -> OrgDoc:
+    lines = list(PREAMBLE)
+    for _, heading in CATEGORIES:
+        lines += [f"* {heading}", HEADER, RULE, ""]
+    return OrgDoc(lines)
+
+
+def tidy(doc: OrgDoc, archive: OrgDoc, ledger: dict, today: date, stale_days: int = STALE_DAYS) -> dict:
+    """Move finished rows to `archive`, delete stale open rows, sort what is left by WHEN.
+
+    - archived: the row's entry has `done_at` (done-sync already propagated it), whatever its age.
+    - deleted: still open (no DONE word, entry not done) with a WHEN older than `stale_days`.
+    - kept: everything else; a DONE cell filled but not yet synced stays so done-sync can see it, a
+      row with no ledger entry is the user's own and is never moved or deleted.
+    Kept rows are stable-sorted by WHEN ascending, undated rows last. Returns counts plus the text
+    of every deleted row."""
+    cutoff = today - timedelta(days=stale_days)
+    out = {"archived": 0, "deleted": [], "kept": 0}
+    by_cat: dict[str, list[Row]] = {}
+    for r in rows(doc):
+        by_cat.setdefault(r.category, []).append(r)
+    for category, _ in CATEGORIES:
+        sec = section_index(doc, category)
+        bounds = table_bounds(doc, sec) if sec is not None else None
+        if bounds is None:
+            continue
+        keep: list[dict[str, str]] = []
+        arch: list[dict[str, str]] = []
+        for r in by_cat.get(category, []):
+            cells = dict(zip(COLUMNS, r.cells))
+            locator = match_locator(r.what, ledger)
+            entry = ledger.get(locator) if locator else None
+            when = when_date(r.when)
+            if entry is not None and entry.get("done_at"):
+                arch.append(cells)
+            elif entry is not None and normalize_done(r.done) is None and when is not None and when < cutoff:
+                out["deleted"].append(f"{HEADING[category]}: {r.when} {r.who} {what_text(r.what)}")
+            else:
+                keep.append(cells)
+        keep.sort(key=lambda c: (when_date(c["WHEN"]) is None, when_date(c["WHEN"]) or date.min))
+        out["archived"] += len(arch)
+        out["kept"] += len(keep)
+        _write_table(doc, sec, *bounds, keep)
+        if arch:
+            asec = section_index(archive, category)
+            abounds = table_bounds(archive, asec)
+            existing = [dict(zip(COLUMNS, r.cells)) for r in rows(archive) if r.category == category]
+            _write_table(archive, asec, *abounds, existing + arch)
+    return out
 
 
 def normalize_done(cell: str) -> str | None:
@@ -410,6 +481,8 @@ def report(doc: OrgDoc, ledger: dict) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Summarize action-items.org against the ledger state.")
     parser.add_argument("--reformat", action="store_true", help="rewrite every table in DONE/WHEN/WHO/WHAT order, wrapped to the width")
+    parser.add_argument("--tidy", action="store_true", help=f"archive done rows to {ARCHIVE_NAME}, delete open rows whose WHEN is over {STALE_DAYS} days old, sort by WHEN")
+    parser.add_argument("--dry-run", action="store_true", help="with --tidy: report what would move or go, write nothing")
     add_org_dir_arg(parser)
     args = parse_args_or_none(parser, argv)
     if args is None:
@@ -423,6 +496,22 @@ def main(argv=None) -> int:
         state.own_saves[str(paths.ledger)] = paths.ledger.stat().st_mtime_ns
         state.save(replace=True)
         print(f"reformatted {n} row(s)")
+    if args.tidy:
+        archive_path = paths.ledger.with_name(ARCHIVE_NAME)
+        archive = OrgDoc.load(archive_path) if archive_path.exists() else new_ledger_doc()
+        res = tidy(doc, archive, state.ledger, date.today())
+        for line in res["deleted"]:
+            print(f"tidy: deleted {line}")
+        print(f"tidy: {res['archived']} archived, {len(res['deleted'])} deleted, {res['kept']} kept" + (" (dry run, nothing written)" if args.dry_run else ""))
+        if not args.dry_run:
+            archive.save_atomic(archive_path)
+            reformat(archive)
+            archive.save_atomic(archive_path)
+            reformat(doc)
+            doc.save_atomic(paths.ledger)
+            state.own_saves[str(paths.ledger)] = paths.ledger.stat().st_mtime_ns
+            state.save(replace=True)
+            doc = OrgDoc.load(paths.ledger)
     rep = report(doc, state.ledger)
     for category, heading in CATEGORIES:
         if category in rep:

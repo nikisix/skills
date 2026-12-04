@@ -218,3 +218,33 @@ def test_reformat_reorders_old_tables_and_wraps(org_dir):
     assert all(len(l) <= MAX_WIDTH for l in doc.lines if l.startswith("|"))
     again = [x.what for x in r]
     assert reformat(doc, st) == 2 and [x.what for x in rows(doc)] == again  # idempotent
+
+
+def test_tidy_archives_done_deletes_stale_sorts_by_when():
+    from datetime import date
+    from ledger import new_ledger_doc, tidy
+    def row(done, when, text):
+        return f"| {done} | {when} | @Nick | {text} [[file:worklog.org::*{text} - @Nick][↗]] |"
+    doc = new_ledger_doc()
+    i = doc.lines.index("* Commitment") + 2
+    doc.lines[i + 1:i + 1] = [
+        row("", "<2026-12-10 Thu>", "later"), row("", "", "undated"), row("", "<2026-12-02 Wed>", "sooner"),
+        row("", "<2026-11-01 Sun>", "stale"), row("x", "<2026-11-01 Sun>", "finished"),
+        row("", "<2026-11-01 Sun>", "unsynced"), row("", "<2026-11-01 Sun>", "mine"),
+    ]
+    doc.lines[doc.lines.index("* Open question") + 3:doc.lines.index("* Open question") + 3] = []
+    led = {f"worklog.org::*{t} - @Nick": {"text": t, "done_at": None} for t in ("later", "undated", "sooner", "stale", "unsynced")}
+    led["worklog.org::*finished - @Nick"] = {"text": "finished", "done_at": "2026-11-02T07:00"}
+    doc.lines[doc.lines.index(row("", "<2026-11-01 Sun>", "unsynced"))] = row("done", "<2026-11-01 Sun>", "unsynced")
+    archive = new_ledger_doc()
+    res = tidy(doc, archive, led, date(2026, 12, 4))
+    assert res["archived"] == 1 and len(res["deleted"]) == 1 and "stale" in res["deleted"][0]
+    kept = [r.what.split(" [[")[0] for r in rows(doc)]
+    assert kept == ["unsynced", "mine", "sooner", "later", "undated"] or kept == ["mine", "unsynced", "sooner", "later", "undated"]
+    assert [r.what.split(" [[")[0] for r in rows(archive)] == ["finished"]
+
+
+def test_done_word_row_is_not_a_header():
+    from ledger import reformat
+    doc = OrgDoc(PREAMBLE + ["* Commitment", HEADER, RULE, "| done | | @Nick | a [[file:worklog.org::*a - @Nick][↗]] |"])
+    assert len(rows(doc)) == 1 and reformat(doc) == 1

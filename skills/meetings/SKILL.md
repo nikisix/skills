@@ -34,7 +34,7 @@ RUN="uv run --project $SKILL python $SKILL/scripts"
 | `arxiv` | weekly research scan against open work items, filed in `arxiv.org` | `$RUN/arxiv_scan.py [--dry-run]` |
 | `status` | what is in inbox / digests / state, plus ledger counts | `bash $SKILL/scripts/run.sh status` |
 | `done` | propagate checked DONE cells in `action-items.org` to the worklog item and the tron task | `bash $SKILL/scripts/run.sh done [--dry-run]` |
-| `ledger` | counts per category: open / done / untracked rows; `--reformat` re-wraps every table to the 140-column layout | `bash $SKILL/scripts/run.sh ledger [--reformat]` |
+| `ledger` | counts per category: open / done / untracked rows; `--reformat` re-wraps every table to the 140-column layout; `--tidy [--dry-run]` archives done rows to `action-items-archive.org`, deletes open rows whose WHEN is over 14 days old, sorts by WHEN (daily runs it after landing) | `bash $SKILL/scripts/run.sh ledger [--reformat|--tidy [--dry-run]]` |
 | `ledger-backfill` | one-time: classify digests on disk, row every landed item | `bash $SKILL/scripts/run.sh ledger-backfill [--since YYYY-MM-DD] [--dry-run]` |
 
 Always prefer `--dry-run` first when the user is present; the scheduled job runs without it.

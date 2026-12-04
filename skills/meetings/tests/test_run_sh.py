@@ -124,7 +124,7 @@ def test_daily_rewraps_the_ledger_after_landing(stub_env):
     (org_dir / "meetings" / "inbox" / "2026-11-04-x.txt").write_text("Rob: hi\n")
     r, calls = run_stub(stub_env, "daily", normalize=0, digest=0, write_org=0, suggest=0, ledger=0)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert calls[-1] == "ledger.py --reformat" and "write_org.py" in " ".join(calls)
+    assert calls[-2:] == ["ledger.py --reformat", "ledger.py --tidy"] and "write_org.py" in " ".join(calls)
     (org_dir / "meetings" / "inbox" / "2026-11-04-y.txt").write_text("Rob: hi\n")
     r, calls = run_stub(stub_env, "daily", normalize=0, digest=0, write_org=3)  # guard tripped: nothing landed
     assert "ledger.py" not in [c.split()[0] for c in calls] and r.returncode == 3
