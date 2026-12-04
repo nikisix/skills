@@ -124,10 +124,10 @@ def _project_override_filename(session_id: str = "") -> str:
     return f".current-project-{session_id}" if session_id else ".current-project"
 
 
-def get_sessions_dir() -> Path:
+def get_sessions_dir(session_id: str = "") -> Path:
     config = load_config()
     sessions_root = Path(config.get("sessions_root", "~/sessions")).expanduser()
-    override_file = sessions_root / _project_override_filename()
+    override_file = sessions_root / _project_override_filename(session_id)
     if override_file.exists():
         project = override_file.read_text().strip()
     else:
@@ -474,24 +474,79 @@ def append_turn(session_path: Path, turn_data: dict):
     session_path.write_text(normalize_group_ranges(content.rstrip() + "\n" + turn_md))
 
 
-def flush_pending(sessions_dir: Path):
-    """Process pending turn immediately without stdin (used before switch/end)."""
-    pending_path = sessions_dir / _pending_filename()
+def adopt_current_session(sessions_dir: Path, session_id: str = "") -> "tuple[Path | None, str]":
+    """Return (current session, warning) for this session ID, recovering from an ID change.
+
+    Claude Code can change CLAUDE_CODE_SESSION_ID mid-conversation, which orphans the
+    ID-scoped `.current-session-<id>` pointer. When this ID has no live pointer, adopt the
+    most recently written pointer in the same project and copy it to this ID, so turns keep
+    landing in the session the conversation was using. The warning is "" when nothing was
+    adopted.
+    """
+    current = get_current_session(sessions_dir, session_id)
+    if current:
+        return current, ""
+    own = sessions_dir / _current_session_filename(session_id)
+    pointers = sorted(
+        (p for p in sessions_dir.glob(".current-session*") if p != own),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for pointer in pointers:
+        target = Path(pointer.read_text().strip())
+        if target.exists():
+            own.write_text(str(target))
+            return target, (
+                f"sessions: no session pointer for this session ID (it may have changed); "
+                f"continuing {target.name} from {pointer.name}"
+            )
+    return None, ""
+
+
+def orphan_pending(pending_path: Path, session_id: str = "") -> Path:
+    """Set aside a pending turn that could not be written, instead of deleting it."""
+    sid = session_id or os.environ.get("CLAUDE_CODE_SESSION_ID", "") or "nosession"
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    orphan = pending_path.with_name(f".orphan-turn-{sid}-{ts}.json")
+    pending_path.rename(orphan)
+    return orphan
+
+
+def process_pending(sessions_dir: Path, session_id: str = "") -> "tuple[Path | None, list]":
+    """Append this session's pending turn to its current session.
+
+    Returns (session written to or None, warnings). A turn is only ever deleted after it
+    has been appended; otherwise it is kept as `.orphan-turn-*.json` and a warning names it.
+    """
+    pending_path = sessions_dir / _pending_filename(session_id)
     if not pending_path.exists():
-        return None
-    session_path = get_current_session(sessions_dir)
+        return None, []
+    session_path, warning = adopt_current_session(sessions_dir, session_id)
+    warnings = [warning] if warning else []
     if not session_path:
-        pending_path.unlink(missing_ok=True)
-        return None
+        orphan = orphan_pending(pending_path, session_id)
+        warnings.append(f"sessions: no active session; turn kept in {orphan}")
+        return None, warnings
     try:
         turn_data = json.loads(pending_path.read_text())
         do_end = turn_data.pop("session_end", False)
         append_turn(session_path, turn_data)
-        if do_end:
-            end_session(session_path, sessions_dir)
-        return session_path
-    finally:
-        pending_path.unlink(missing_ok=True)
+    except Exception as e:
+        orphan = orphan_pending(pending_path, session_id)
+        warnings.append(f"sessions: failed to write turn ({e}); turn kept in {orphan}")
+        return None, warnings
+    pending_path.unlink(missing_ok=True)
+    if do_end:
+        end_session(session_path, sessions_dir, session_id)
+    return session_path, warnings
+
+
+def flush_pending(sessions_dir: Path):
+    """Process pending turn immediately without stdin (used before switch/end)."""
+    session_path, warnings = process_pending(sessions_dir)
+    for w in warnings:
+        print(w, file=sys.stderr)
+    return session_path
 
 
 def run_stop_hook():
@@ -503,32 +558,9 @@ def run_stop_hook():
     except Exception:
         session_id = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
 
-    sessions_dir = get_sessions_dir()
-    pending_path = sessions_dir / _pending_filename(session_id)
-
-    if not pending_path.exists():
-        print(json.dumps({}))
-        return
-
-    session_path = get_current_session(sessions_dir, session_id)
-    if not session_path:
-        pending_path.unlink(missing_ok=True)
-        print(json.dumps({}))
-        return
-
-    try:
-        turn_data = json.loads(pending_path.read_text())
-        do_end = turn_data.pop("session_end", False)
-        append_turn(session_path, turn_data)
-        if do_end:
-            end_session(session_path, sessions_dir, session_id)
-    except Exception as e:
-        print(json.dumps({"systemMessage": f"sessions: failed to write turn — {e}"}))
-        return
-    finally:
-        pending_path.unlink(missing_ok=True)
-
-    print(json.dumps({}))
+    sessions_dir = get_sessions_dir(session_id)
+    _, warnings = process_pending(sessions_dir, session_id)
+    print(json.dumps({"systemMessage": "\n".join(warnings)} if warnings else {}))
 
 
 def capture_path(project: str, name: str) -> Path:

@@ -269,6 +269,13 @@ Structure:
 context is compacted or another skill triggers, the hook fires and processes
 whatever is in the pending file. Never skip this write.
 
+**If the session ID changes mid-conversation** (Claude Code can rotate `CLAUDE_CODE_SESSION_ID`),
+the new ID has no `.current-session-<id>` pointer. The hook and `flush` then adopt the project's most
+recently written pointer, copy it to the new ID, and warn. A turn is deleted only after it has been
+appended: one that cannot be placed or fails to write is kept as `.orphan-turn-<id>-<ts>.json` and the
+warning names it. Always call `pending-path` each turn rather than reusing an earlier path, since the
+filename embeds the current ID.
+
 ---
 
 ## Session File Format
