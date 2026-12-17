@@ -62,7 +62,10 @@ Invalid JSON is retried once with the validation errors appended; a second failu
 listed in `meetings/slack.yaml` into `inbox/YYYY-MM-DD-slack-<name>.txt` with `kind: chat`. The chat
 prompt (`references/chat-prompt.md`) is handed the open work items from `worklog.org` and
 `tron-tasks.org` and returns only *new* action items, which land as `**** TODO` lines under a
-`*** Slack #<channel> :chat:auto:` block inside the day's single `** Slack :chat:auto:` group. Token: `$SLACK_USER_TOKEN` or the keychain item
+`*** Slack #<channel> :chat:auto:` block inside the day's single `** Slack :chat:auto:` group. A chat
+block is compact: the marker carries the summary bullet only, and only my TODOs and follow-ups get
+headlines; decisions, open questions, and other people's items get ledger rows (whose ↗ links have no
+worklog headline to land on). Token: `$SLACK_USER_TOKEN` or the keychain item
 `meetings-slack`. `run.sh daily` runs it after the Teams fetch; it is skipped when `slack.yaml` is absent.
 
 ## Action items ledger

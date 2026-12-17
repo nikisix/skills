@@ -196,3 +196,24 @@ def test_followup_lines_carry_follow_up_tag(org_dir):
     undated = {"text": "revisit targets", "with": ["Rob"], "when": None, "category": "follow_up", "effort": None}
     d["follow_ups"], d["action_items"] = [undated], []
     assert render.meeting_children(d, people(org_dir))[0] == "*** TODO revisit targets - @Nick :follow_up:auto:"
+
+
+def test_chat_block_is_compact(org_dir):
+    """A chat block keeps the summary bullet, my TODOs, and follow-ups; decisions, open questions, and
+    other people's items are left to the ledger (their rows still land, see write_org)."""
+    d = {**json.loads((FIX / "digest-good.json").read_text()), "kind": "chat"}
+    lines = render.meeting_block(d, people(org_dir), datetime(2026, 10, 22, 6, 31), new_heading=True, level=3)
+    marker = next(i for i, l in enumerate(lines) if l.startswith("**** meetings (auto)"))
+    assert lines[0].endswith(":chat:auto:")
+    assert lines[marker + 1].startswith("   - ") and not lines[marker + 2].startswith("   - ")
+    assert not any("Decided" in l or "Open:" in l for l in lines)
+    assert not any(":waiting_on:" in l for l in lines)
+    assert "**** TODO build a proof-diff tool for CSV exports - @Nick :commitment:auto:" in lines
+    assert "**** TODO revisit accuracy targets - @Nick :follow_up:auto:" in lines
+
+
+def test_meeting_block_keeps_everything(org_dir):
+    d = json.loads((FIX / "digest-good.json").read_text())
+    lines = render.meeting_block(d, people(org_dir), datetime(2026, 10, 22, 6, 31), new_heading=True)
+    assert any("Decided" in l for l in lines) and any("Open:" in l for l in lines)
+    assert any(":waiting_on:" in l for l in lines)

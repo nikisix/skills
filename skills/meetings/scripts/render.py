@@ -112,15 +112,22 @@ def _item_lines(item: dict, people: People, level: int = 2) -> list[str]:
     return lines
 
 
+def _chat_keeps(item: dict, people: People) -> bool:
+    """A chat block shows only my TODOs and follow-ups."""
+    return people.is_me(item.get("owner")) or item_category(item, people) == "follow_up"
+
+
 def meeting_body(d: dict, people: People, now: datetime, level: int = 2) -> list[str]:
     """The marker as its own subheading one level below the block heading (`level`), with summary,
-    decisions, and open questions as its bullets, so they never become body text of the heading
+    decisions, and open questions as its bullets (a chat keeps only the summary), so they never become body text of the heading
     (or of a hand-written heading on merge)."""
     lines: list[str] = []
     attendees = ", ".join(d.get("attendees") or [])
     stars = "*" * (level + 1)
     lines.append(f"{stars} meetings (auto) {now.strftime('%Y-%m-%dT%H:%M')} · source: {d['source']} · attendees: {attendees}")
     lines.append(f"   - {org_text(d['summary'])}")
+    if d.get("kind") == "chat":
+        return lines  # chat stays compact: the summary only; decisions and open questions live in the ledger
     for dec in d.get("decisions") or []:
         by = f" — {org_text(people.resolve(dec.get('by')) or dec.get('by'))}" if dec.get("by") else ""
         lines.append(f"   - Decided ({dec['firmness']}): {org_text(dec['text'])}{by}")
@@ -134,6 +141,8 @@ def meeting_children(d: dict, people: People, level: int = 2) -> list[str]:
     lines: list[str] = []
     stars = "*" * (level + 1)
     for item in d.get("action_items") or []:
+        if d.get("kind") == "chat" and not _chat_keeps(item, people):
+            continue  # someone else's item from chat: ledger row only, no worklog headline
         lines.extend(_item_lines(item, people, level))
     for fu in d.get("follow_ups") or []:
         if fu.get("when"):
