@@ -1,7 +1,8 @@
 #!/bin/bash
 # Orchestrator for the meetings pipeline. Invoked by launchd (absolute paths, no shell profile).
 #
-#   run.sh daily              done-sync, fetch Teams transcripts + Slack days, then digest + land every file in inbox/
+#   run.sh daily              done-sync, worklog post, fetch Teams transcripts + Slack days, then digest + land every file in inbox/
+#   run.sh post [--dry-run|--force]   copy today's + the previous working day's hand-written worklog tasks to the Slack worklog_channel
 #   run.sh arxiv              weekly arXiv scan against open work items
 #   run.sh digest-one <file>  normalize -> digest -> write_org -> suggest -> archive, for one file
 #   run.sh done [--dry-run]   propagate checked DONE cells in action-items.org to worklog + tron-tasks
@@ -66,6 +67,12 @@ cmd_daily() {
     3) log "done-sync: skipped (a file saved < 15 min ago); will retry"; skipped=1;;
     *) log "done-sync: error $rc, continuing";;
   esac
+  # before anything lands: the copy holds only what was hand-written (auto lines are filtered anyway)
+  py post_worklog.py >>"$LOG" 2>&1; rc=$?
+  case $rc in
+    0) log "worklog post: sent to Slack";; 2) log "worklog post: nothing to do";;
+    *) log "worklog post: failed ($rc), continuing (token needs chat:write? see runbook)";;
+  esac
   if command -v m365 >/dev/null 2>&1; then
     py fetch_teams.py >>"$LOG" 2>&1; rc=$?
     case $rc in 0) log "teams: fetched new transcripts";; 2) log "teams: nothing new";; *) log "teams: fetch failed ($rc), continuing (run 'm365 status')";; esac
@@ -118,11 +125,12 @@ cmd_status() {
 
 case "${1:-}" in
   daily) cmd_daily;;
+  post) shift; py post_worklog.py "$@" 2>&1 | tee -a "$LOG"; exit "${PIPESTATUS[0]}";;
   arxiv) shift; cmd_arxiv "$@";;
   digest-one) [ -n "${2:-}" ] || { echo "usage: run.sh digest-one <file>" >&2; exit 1; }; digest_one "$2"; exit $?;;
   done) shift; py sync_done.py "$@" 2>&1 | tee -a "$LOG"; exit "${PIPESTATUS[0]}";;   # the log is the undo list
   ledger) shift; py ledger.py "$@"; exit $?;;
   ledger-backfill) shift; py backfill_ledger.py "$@" 2>&1 | tee -a "$LOG"; exit "${PIPESTATUS[0]}";;
   status) cmd_status;;
-  *) sed -n '2,13p' "$0"; exit 1;;
+  *) sed -n '2,14p' "$0"; exit 1;;
 esac

@@ -16,6 +16,7 @@ class State:
     last_teams_poll: str | None = None
     last_slack_poll: str | None = None  # last fully fetched local day, YYYY-MM-DD
     last_arxiv_run: str | None = None
+    last_worklog_post: str | None = None  # local day the worklog was last posted to Slack, YYYY-MM-DD
     arxiv_seen: set[str] = field(default_factory=set)
     arxiv_queries: dict[str, list[str]] = field(default_factory=dict)
     own_saves: dict[str, int] = field(default_factory=dict)  # org file -> st_mtime_ns after our last write
@@ -34,6 +35,7 @@ class State:
             last_teams_poll=data.get("last_teams_poll"),
             last_slack_poll=data.get("last_slack_poll"),
             last_arxiv_run=data.get("last_arxiv_run"),
+            last_worklog_post=data.get("last_worklog_post"),
             arxiv_seen=set(data.get("arxiv_seen", [])),
             arxiv_queries=data.get("arxiv_queries", {}),
             own_saves=data.get("own_saves", {}),
@@ -55,12 +57,14 @@ class State:
             self.last_teams_poll = self.last_teams_poll or other.last_teams_poll
             self.last_slack_poll = max(filter(None, [self.last_slack_poll, other.last_slack_poll]), default=None)
             self.last_arxiv_run = self.last_arxiv_run or other.last_arxiv_run
+            self.last_worklog_post = max(filter(None, [self.last_worklog_post, other.last_worklog_post]), default=None)
         data = {
             "processed": self.processed,
             "fetched": self.fetched,
             "last_teams_poll": self.last_teams_poll,
             "last_slack_poll": self.last_slack_poll,
             "last_arxiv_run": self.last_arxiv_run,
+            "last_worklog_post": self.last_worklog_post,
             "arxiv_seen": sorted(self.arxiv_seen),
             "arxiv_queries": self.arxiv_queries,
             "own_saves": self.own_saves,

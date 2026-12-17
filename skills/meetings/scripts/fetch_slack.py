@@ -47,6 +47,7 @@ class SlackConfig:
     group_dms: bool = True
     channels: list[str] = field(default_factory=list)
     min_messages: int = 3
+    worklog_channel: str | None = None  # conversation id post_worklog.py writes to; never read back
 
     @classmethod
     def load(cls, path: Path) -> "SlackConfig | None":
@@ -54,7 +55,8 @@ class SlackConfig:
             return None
         d = yaml.safe_load(Path(path).read_text()) or {}
         return cls(bool(d.get("dms", True)), bool(d.get("group_dms", True)),
-                   [str(c).lstrip("#") for c in d.get("channels") or []], int(d.get("min_messages", 3)))
+                   [str(c).lstrip("#") for c in d.get("channels") or []], int(d.get("min_messages", 3)),
+                   str(d["worklog_channel"]) if d.get("worklog_channel") else None)
 
 
 def token() -> str | None:
@@ -104,6 +106,9 @@ class SlackClient:
     def replies(self, channel: str, thread_ts: str) -> list[dict]:
         return list(self.c.conversations_replies(channel=channel, ts=thread_ts, limit=200)["messages"])
 
+    def post(self, channel: str, text: str) -> None:
+        self.c.chat_postMessage(channel=channel, text=text, mrkdwn=True, unfurl_links=False, unfurl_media=False)
+
     def user_name(self, uid: str) -> str:
         if uid not in self._names:
             u = self.c.users_info(user=uid)["user"]
@@ -122,6 +127,8 @@ def select_conversations(convs: list[dict], cfg: SlackConfig) -> list[dict]:
     wanted = {c.lower() for c in cfg.channels}
     out = []
     for c in convs:
+        if cfg.worklog_channel and c.get("id") == cfg.worklog_channel:
+            continue  # our own worklog posts: reading them back would re-digest the worklog as chat
         if c.get("is_im"):
             if cfg.dms and c.get("user") != "USLACKBOT":  # listed, but history is channel_not_found
                 out.append(c)
